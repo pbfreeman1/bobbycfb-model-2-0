@@ -6,7 +6,18 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { sbFetch } from '../../../lib/supabase';
-import { C, FH, FM, f1, fmtDay, pct, units } from '../../../lib/cbb';
+import { BET_LABEL, BET_TIERS, C, FH, FM, TIER_COLOR, f1, fmtDay, pct, units } from '../../../lib/cbb';
+
+// Bet tiers: totals per tier from cbb_bet_results_daily rows (units at stake; Big edge in 1u paper units).
+function tierSum(rows, tier) {
+  const t = { w: 0, l: 0, p: 0, u: 0, flat: 0 };
+  rows.filter((r) => tier === 'card' ? BET_TIERS.includes(r.bet_tier) : r.bet_tier === tier).forEach((r) => {
+    t.w += Number(r.w || 0); t.l += Number(r.l || 0); t.p += Number(r.p || 0);
+    t.u += Number(r.units || 0); t.flat += Number(r.flat_units || 0);
+  });
+  return t;
+}
+const rec = (t) => (t.w + t.l + t.p ? `${t.w}-${t.l}${t.p ? `-${t.p}` : ''}` : '—');
 
 const cell = { padding: '8px 10px', borderBottom: `1px solid ${C.border}`, fontSize: 13, whiteSpace: 'nowrap' };
 const head = { ...cell, fontSize: 11, textTransform: 'uppercase', letterSpacing: '.05em', color: C.sub, textAlign: 'left' };
@@ -18,9 +29,9 @@ function sum(rows) {
   return t;
 }
 
-function Stat({ label, w, l, u, note }) {
+function Stat({ label, w, l, u, note, color }) {
   return (
-    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: '12px 14px' }}>
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderTop: color ? `3px solid ${color}` : undefined, borderRadius: 8, padding: '12px 14px' }}>
       <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '.05em', color: C.sub }}>{label}</div>
       <div style={{ ...FH, fontSize: 20, fontWeight: 700, margin: '2px 0' }}>{w}-{l} <span style={{ fontSize: 13, color: C.sub }}>{pct(w, l)}</span></div>
       <div style={{ ...FM, fontSize: 12, color: u === undefined ? C.sub : u >= 0 ? C.green : C.warn }}>
@@ -32,6 +43,7 @@ function Stat({ label, w, l, u, note }) {
 
 export default function CbbResults() {
   const [daily, setDaily] = useState([]);
+  const [betDaily, setBetDaily] = useState([]);
   const [systems, setSystems] = useState([]);
   const [scope, setScope] = useState('all');
   const [error, setError] = useState(null);
@@ -41,18 +53,23 @@ export default function CbbResults() {
     Promise.all([
       sbFetch('cbb_results_daily?season=eq.2026&order=game_date.desc'),
       sbFetch('cbb_system_board?order=rank.asc'),
-    ]).then(([d, s]) => { setDaily(d); setSystems(s); })
+      sbFetch('cbb_bet_results_daily?season=eq.2026&order=game_date.desc'),
+    ]).then(([d, s, b]) => { setDaily(d); setSystems(s); setBetDaily(b); })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   }, []);
 
   const rows = useMemo(() => (scope === 'all' ? daily : daily.filter((r) => r.source === scope)), [daily, scope]);
   const t = useMemo(() => sum(rows), [rows]);
+  const betRows = useMemo(() => (scope === 'all' ? betDaily : betDaily.filter((r) => r.source === scope)), [betDaily, scope]);
   const byDay = useMemo(() => {
     const m = new Map();
     rows.forEach((r) => m.set(r.game_date, [...(m.get(r.game_date) || []), r]));
-    return [...m.entries()].map(([d, rs]) => ({ d, ...sum(rs) }));
-  }, [rows]);
+    return [...m.entries()].map(([d, rs]) => {
+      const b = betRows.filter((x) => x.game_date === d);
+      return { d, ...sum(rs), card: tierSum(b, 'card'), ...Object.fromEntries(['3U', '2U', '1U', 'Big edge'].map((t) => [t, tierSum(b, t)])) };
+    });
+  }, [rows, betRows]);
 
   return (
     <main style={{ maxWidth: 1080, margin: '0 auto', padding: '20px 16px 72px', color: C.text }}>
@@ -69,6 +86,17 @@ export default function CbbResults() {
         ))}
       </div>
 
+      <h2 style={{ ...FH, fontSize: 15, margin: '0 0 8px' }}>Betting tiers</h2>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 8 }}>
+        {(() => { const c = tierSum(betRows, 'card'); return <Stat label="Full card (3U + 2U + 1U)" w={c.w} l={c.l} u={c.u} color={C.green} />; })()}
+        {BET_TIERS.map((tr) => { const s = tierSum(betRows, tr); return <Stat key={tr} label={`${BET_LABEL[tr]} (${tr})`} w={s.w} l={s.l} u={s.u} color={TIER_COLOR[tr]} />; })}
+        {(() => { const s = tierSum(betRows, 'Big edge'); return <Stat label="Big edge (1u paper)" w={s.w} l={s.l} u={s.flat} color={TIER_COLOR['Big edge']} />; })()}
+      </div>
+      <div style={{ fontSize: 12, color: C.sub, marginBottom: 22 }}>
+        Units at each tier&rsquo;s stake (3u / 2u / 1u): a win pays the stake, a loss costs 1.1&times; the stake. Big edge is tracked at 1u paper units and not bet.
+      </div>
+
+      <h2 style={{ ...FH, fontSize: 15, margin: '0 0 8px' }}>Old tiers, for comparison</h2>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 22 }}>
         <Stat label="Plays (flat 1u)" w={t.play_w} l={t.play_l} u={t.play_units} />
         <Stat label="Top 5 each day" w={t.top5_w} l={t.top5_l} u={t.top5_units} />
@@ -79,16 +107,17 @@ export default function CbbResults() {
       <h2 style={{ ...FH, fontSize: 15, margin: '0 0 8px' }}>By day</h2>
       <div style={{ overflowX: 'auto', border: `1px solid ${C.border}`, borderRadius: 8, background: C.surface, marginBottom: 24 }}>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead><tr>{['Date', 'Games', 'Plays', 'Play units', 'Top 5', 'Leans', 'All games'].map((h) => <th key={h} style={head}>{h}</th>)}</tr></thead>
+          <thead><tr>{['Date', 'Games', 'Card', 'Card units', '3U', '2U', '1U', 'Big edge (paper)', 'Old plays', 'All games'].map((h) => <th key={h} style={head}>{h}</th>)}</tr></thead>
           <tbody>
             {byDay.map((r) => (
               <tr key={r.d}>
                 <td style={cell}><a href="/cbb/dashboard" style={{ color: C.text }}>{fmtDay(r.d)}</a></td>
                 <td style={{ ...cell, ...FM }}>{r.games}</td>
-                <td style={{ ...cell, ...FM }}>{r.play_w}-{r.play_l}</td>
-                <td style={{ ...cell, ...FM, color: r.play_units >= 0 ? C.green : C.warn }}>{units(r.play_units)}</td>
-                <td style={{ ...cell, ...FM }}>{r.top5_w}-{r.top5_l}</td>
-                <td style={{ ...cell, ...FM }}>{r.lean_w}-{r.lean_l}</td>
+                <td style={{ ...cell, ...FM }}>{rec(r.card)}</td>
+                <td style={{ ...cell, ...FM, color: r.card.u >= 0 ? C.green : C.warn }}>{units(r.card.u)}</td>
+                {BET_TIERS.map((tr) => <td key={tr} style={{ ...cell, ...FM }}>{rec(r[tr])}{r[tr].w + r[tr].l ? <span style={{ color: r[tr].u >= 0 ? C.green : C.warn }}> {units(r[tr].u)}</span> : null}</td>)}
+                <td style={{ ...cell, ...FM, color: C.sub }}>{rec(r['Big edge'])}{r['Big edge'].w + r['Big edge'].l ? ` ${units(r['Big edge'].flat)}` : ''}</td>
+                <td style={{ ...cell, ...FM, color: C.sub }}>{r.play_w}-{r.play_l} {units(r.play_units)}</td>
                 <td style={{ ...cell, ...FM }}>{r.w}-{r.l}</td>
               </tr>
             ))}

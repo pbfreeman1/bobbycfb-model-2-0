@@ -10,8 +10,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import ScoutGameSection from '../../_scout/ScoutGameSection';
 import {
-  C, FH, FM, EDGE_B, EDGE_LABEL, OPEN_B, OPEN_LABEL, TIER_COLOR, VOTE_B, VOTE_LABEL, f1, fmtDay, fmtET,
-  loadGameContext, spreadFor, teamForm, units,
+  BET_LABEL, C, FH, FM, EDGE_B, EDGE_LABEL, OPEN_B, OPEN_LABEL, TIER_COLOR, VOTE_B, VOTE_LABEL, f1, fmtDay, fmtET,
+  isBet, loadGameContext, spreadFor, teamForm, units,
 } from '../../../lib/cbb';
 
 const box = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: '12px 14px' };
@@ -24,6 +24,8 @@ const pct = (w, l) => (w + l ? (100 * w) / (w + l) : null);
 // Thresholds mirror cbb_config (play_edge 1.5, play_vs 0.70, min_voters 3,
 // min_coverage 0.70, big_edge 5, line_move 1.5).
 const RULE = { edge: 1.5, vote: 0.7, voters: 3, coverage: 0.7, leanEdge: 1, leanVote: 0.6, big: 5, move: 1.5 };
+// Bet tiers mirror cbb_config (tier_edge_min 1.0, tier_edge_max 3.0, vs_3u 0.999, vs_2u 0.80, vs_1u 0.60, big_edge_vs 0.80).
+const BET = { edgeMin: 1, edgeMax: 3, vs2: 0.8, vs1: 0.6 };
 
 function Stat({ k, v, note, color }) {
   return (
@@ -129,14 +131,16 @@ function buildRead(row, systems, ctx, homeForm, roadForm) {
   const sg = Math.sign(row.edge ?? 0);
   const vote = row.vote_share ?? 0;
 
-  // tier rule
+  // bet tier rule
   const misses = [];
-  if (ae < RULE.edge) misses.push(`edge ${f1(ae)} (needs ${RULE.edge})`);
-  if (vote < RULE.vote) misses.push(`agreement ${f1(100 * vote, 0)}% (needs 70%)`);
+  if (ae < BET.edgeMin) misses.push(`edge ${f1(ae)} (needs ${BET.edgeMin})`);
+  if (vote < BET.vs1) misses.push(`agreement ${f1(100 * vote, 0)}% (needs 60%)`);
   if ((row.voters ?? 0) < RULE.voters) misses.push(`${row.voters} weighted systems (needs ${RULE.voters})`);
   if ((row.coverage ?? 0) < RULE.coverage) misses.push(`coverage ${f1(100 * (row.coverage ?? 0), 0)}% (needs 70%)`);
-  if (row.tier === 'Play') pros.push(`Play: edge ${f1(ae)} with ${f1(100 * vote, 0)}% of system weight on this side and ${row.voters} weighted systems.`);
-  else cons.push(`${row.tier === 'Lean' ? 'Lean (record only)' : 'No tier'}: short on ${misses.join(', ') || 'the Play rule'}.`);
+  if (isBet(row)) pros.push(`${BET_LABEL[row.bet_tier]}: edge ${f1(ae)} with ${f1(100 * vote, 0)}% of system weight on this side and ${row.voters} weighted systems.`);
+  else if (row.bet_tier === 'Big edge') cons.push(`Big edge (paper only): edge ${f1(ae)} is ${BET.edgeMax}+ points. Edges that large have lost this season, so this is tracked, not bet.`);
+  else if (ae >= BET.edgeMax) cons.push(`No tier: edge ${f1(ae)} is ${BET.edgeMax}+ points and agreement ${f1(100 * vote, 0)}% is under the ${f1(100 * BET.vs2, 0)}% needed to track it as Big edge.`);
+  else cons.push(`No tier: short on ${misses.join(', ') || 'the tier rule'}.`);
 
   // the opening-line read
   if (row.open_line !== null && row.consensus !== null && sg) {
@@ -222,7 +226,9 @@ export default function GameDetail({ row, onClose }) {
   const roadForm = ctx ? teamForm(row.road, ctx.teamGames, row.game_date, row.game_id) : null;
   const read = useMemo(() => buildRead(row, systems, ctx, homeForm, roadForm), [row, systems, ctx, homeForm, roadForm]);
 
-  const tierColor = TIER_COLOR[row.tier] || C.sub;
+  const tierColor = TIER_COLOR[row.bet_tier] || C.sub;
+  const tierName = BET_LABEL[row.bet_tier] || 'No tier';
+  const tierUnits = isBet(row) ? ` ${units(row.stake_result)}` : row.bet_tier === 'Big edge' ? ` ${units(row.flat_result)} paper` : '';
   const final = row.home_score !== null && row.home_score !== undefined;
   const sg = Math.sign(row.edge ?? 0);
   const og = row.open_line !== null && sg ? sg * (row.consensus - row.open_line) : null;
@@ -244,12 +250,13 @@ export default function GameDetail({ row, onClose }) {
           <div style={{ flex: 1 }}>
             <div style={{ ...FH, fontSize: 19, fontWeight: 700 }}>{row.road} {row.neutral ? 'vs' : '@'} {row.home}</div>
             <div style={{ ...FM, fontSize: 11.5, color: C.sub, marginTop: 3 }}>
-              {fmtDay(row.game_date)}{row.rank_in_day ? ` · rank #${row.rank_in_day} today` : ''}{row.neutral ? ' · neutral site' : ''}
+              {fmtDay(row.game_date)}{row.bet_rank ? ` · rank #${row.bet_rank} today` : ''}{row.neutral ? ' · neutral site' : ''}
               {final ? ` · Final ${row.road} ${row.road_score}, ${row.home} ${row.home_score}` : ''}
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
-              <Badge color={tierColor}>{row.tier || 'No tier'}</Badge>
+              <Badge color={tierColor}>{tierName}</Badge>
               <Badge color={C.sub}>{row.source === 'live' ? 'Forward (live)' : 'Backfill'}</Badge>
+              {row.bet_tags.map((f) => <Badge key={f} color={C.sub}>{f}</Badge>)}
               {row.flags.map((f) => <Badge key={f} color={f.includes('with pick') ? C.green : C.gold}>{f}</Badge>)}
             </div>
           </div>
@@ -261,13 +268,14 @@ export default function GameDetail({ row, onClose }) {
         {/* verdict */}
         <div style={{ ...box, borderLeft: `4px solid ${tierColor}`, marginBottom: 12 }}>
           <div style={{ ...FM, fontSize: 10.5, color: C.sub, letterSpacing: 0.5 }}>
-            BOBBY PICK · <span style={{ color: tierColor, fontWeight: 700 }}>{row.tier}{row.tier === 'Play' ? ' · 1u' : ''}</span>
+            BOBBY PICK · <span style={{ color: tierColor, fontWeight: 700 }}>{tierName}{isBet(row) ? ` · ${f1(row.stake, 0)}u` : ''}</span>
+            {row.tier ? <span> · old tier: {row.tier}</span> : null}
           </div>
           <div style={{ ...FH, fontSize: 22, fontWeight: 700, margin: '4px 0' }}>
             {row.pick_team ? `${row.pick_team} ${spreadFor(row.pick_side, row.line)}` : 'No side'}
             {row.result && row.result !== 'NP' && (
               <span style={{ ...FM, fontSize: 14, marginLeft: 10, color: row.result === 'W' ? C.green : row.result === 'L' ? C.warn : C.sub }}>
-                {row.result}{row.tier === 'Play' ? ` ${units(row.units_result)}` : ''}{row.cover_by !== null && row.cover_by !== undefined ? ` (${signed(Number(row.cover_by))})` : ''}
+                {row.result}{tierUnits}{row.cover_by !== null && row.cover_by !== undefined ? ` (${signed(Number(row.cover_by))})` : ''}
               </span>
             )}
           </div>
