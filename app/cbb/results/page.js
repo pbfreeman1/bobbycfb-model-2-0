@@ -118,7 +118,7 @@ export default function CbbResults() {
       <h2 style={{ ...FH, fontSize: 15, margin: '0 0 8px' }}>Old betting tiers (paper since Dec 18)</h2>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 8 }}>
         {(() => { const c = tierSum(betRows, 'card'); return <Stat label="Old card (3U + 2U + 1U)" w={c.w} l={c.l} u={c.u} />; })()}
-        {BET_TIERS.map((tr) => { const s = tierSum(betRows, tr); return <Stat key={tr} label={`${BET_LABEL[tr]} (${tr})`} w={s.w} l={s.l} u={s.u} color={TIER_COLOR[tr]} />; })}
+        {BET_TIERS.map((tr) => { const s = tierSum(betRows, tr); return <Stat key={tr} label={BET_LABEL[tr]} w={s.w} l={s.l} u={s.u} color={TIER_COLOR[tr]} />; })}
         {(() => { const s = tierSum(betRows, 'Big edge'); return <Stat label="Big edge (1u paper)" w={s.w} l={s.l} u={s.flat} color={TIER_COLOR['Big edge']} />; })()}
       </div>
       <div style={{ fontSize: 12, color: C.sub, marginBottom: 22 }}>
