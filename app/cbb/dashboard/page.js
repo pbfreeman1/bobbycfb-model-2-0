@@ -13,11 +13,11 @@ import TagsCell from '../../_scout/TagsCell';
 import { crowdFor } from '../../../lib/scout-client';
 import { tagSummary } from '../../../lib/scout-research';
 import {
-  BET_LABEL, BET_TIERS, C, FH, FM, TIER_COLOR, f1, fmtDay, fmtET, isBet, lastRun, latestBoardDate, loadBoard, shiftDate, spreadFor, todayET, units,
+  BET_LABEL, BET_TIERS, C, CARD_LABEL, CARD_TIERS, FH, FM, LIVE_COLOR, TIER_COLOR, f1, fmtDay, fmtET, isCard, lastRun, latestBoardDate, loadBoard, shiftDate, spreadFor, todayET, units,
 } from '../../../lib/cbb';
 
 const SORTS = {
-  rank: { label: 'Rank', fn: (a, b) => (a.bet_rank ?? 999) - (b.bet_rank ?? 999) },
+  rank: { label: 'Rank', fn: (a, b) => (a.card_rank ?? 999) - (b.card_rank ?? 999) || (a.bet_rank ?? 999) - (b.bet_rank ?? 999) },
   edge: { label: 'Edge', fn: (a, b) => Math.abs(b.edge ?? 0) - Math.abs(a.edge ?? 0) },
   agree: { label: 'Agreement', fn: (a, b) => (b.vote_share ?? 0) - (a.vote_share ?? 0) },
   spread: { label: 'Tightest', fn: (a, b) => (a.std_dev ?? 99) - (b.std_dev ?? 99) },
@@ -46,7 +46,7 @@ const btn = {
 function ResultTag({ row }) {
   if (!row.result || row.result === 'NP') return null;
   const color = row.result === 'W' ? C.green : row.result === 'L' ? C.warn : C.sub;
-  const u = isBet(row) ? ` ${units(row.stake_result)}` : row.bet_tier === 'Big edge' ? ` ${units(row.flat_result)} paper` : '';
+  const u = isCard(row) ? ` ${units(row.card_result)}` : '';
   return (
     <span style={{ ...FM, fontSize: 11, fontWeight: 700, color, border: `1px solid ${color}`, borderRadius: 4, padding: '1px 6px' }}>
       {row.result}{u}
@@ -54,13 +54,32 @@ function ResultTag({ row }) {
   );
 }
 
+// Old 3U/2U/1U tiers: paper only, shown muted for comparison.
 function TierBadge({ row }) {
   const t = row.bet_tier || 'No tier';
-  const col = TIER_COLOR[t] || C.sub;
   if (t === 'No tier') return <span style={{ color: C.sub }}>—</span>;
+  return <span title={BET_LABEL[t]} style={{ ...FM, fontSize: 11, color: C.sub }}>{t}</span>;
+}
+
+function CardBadge({ row }) {
+  if (!isCard(row)) return <span style={{ color: C.sub }}>—</span>;
+  const col = TIER_COLOR[row.card_tier];
   return (
-    <span title={BET_LABEL[t]} style={{ ...FM, fontSize: 11, fontWeight: 700, color: col, border: `1px solid ${col}`, background: `${col}22`, borderRadius: 4, padding: '1px 6px' }}>
-      {t === 'Big edge' ? 'Big edge' : `${t} · ${f1(row.stake, 0)}u`}
+    <span title={CARD_LABEL[row.card_tier]} style={{ ...FM, fontSize: 11, fontWeight: 700, color: col, border: `1px solid ${col}`, background: `${col}22`, borderRadius: 4, padding: '1px 6px' }}>
+      {row.card_tier === 'Top 3' ? `Top 3 · ${f1(row.card_stake, 0)}u` : `${f1(row.card_stake, 0)}u`}
+    </span>
+  );
+}
+
+// DraftKings line right now (from ESPN, refreshed hourly) and whether the pick still clears the edge there.
+function LiveBadge({ row }) {
+  if (!row.live_status) return null;
+  const col = LIVE_COLOR[row.live_status] || C.sub;
+  const tip = row.live_status === 'Still live' ? `Edge ${f1(row.live_edge)} at the current DraftKings line`
+    : row.live_status === 'Gone' ? `Edge is ${f1(row.live_edge)} at the current DraftKings line (needs 1.5). Skip unless you got the earlier number.` : '';
+  return (
+    <span title={tip} style={{ ...FM, fontSize: 10.5, fontWeight: 700, color: col, border: `1px solid ${col}`, borderRadius: 4, padding: '1px 6px' }}>
+      {row.live_status}
     </span>
   );
 }
@@ -79,10 +98,10 @@ function Flags({ flags }) {
 function TopSpot({ row, n, onOpen }) {
   const t = row._tags;
   return (
-    <button onClick={onOpen} title="Open the full breakdown" style={{ textAlign: 'left', color: C.text, cursor: 'pointer', background: C.surface, border: `1px solid ${C.border}`, borderLeft: `3px solid ${TIER_COLOR[row.bet_tier] || C.green}`, borderRadius: 8, padding: '12px 14px' }}>
+    <button onClick={onOpen} title="Open the full breakdown" style={{ textAlign: 'left', color: C.text, cursor: 'pointer', background: C.surface, border: `1px solid ${C.border}`, borderLeft: `3px solid ${TIER_COLOR[row.card_tier] || C.green}`, borderRadius: 8, padding: '12px 14px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
         <span style={{ display: 'inline-flex', gap: 6, alignItems: 'baseline' }}>
-          <TierBadge row={row} />
+          <CardBadge row={row} />
           <span style={{ ...FM, fontSize: 11, color: C.sub }}>#{n}{row.tip_time ? ` · ${fmtTip(row.tip_time)}` : ''}</span>
         </span>
         <ResultTag row={row} />
@@ -95,8 +114,15 @@ function TopSpot({ row, n, onOpen }) {
         <span>Model {spreadFor(row.pick_side, row.consensus)}</span>
         <span>Edge {f1(Math.abs(row.edge))}</span>
         <span>Agree {f1(100 * row.vote_share, 0)}%</span>
-        <span>Spread of models {f1(row.std_dev)}</span>
+        <span>Line move {row.move_vs_pick === null ? '—' : `${f1(row.move_vs_pick)}`}</span>
       </div>
+      {row.live_status && (
+        <div style={{ ...FM, fontSize: 12, marginTop: 6, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>DK now {row.live_line === null ? '—' : spreadFor(row.pick_side, row.live_line)}</span>
+          {row.live_edge !== null && <span style={{ color: C.sub }}>edge {f1(row.live_edge)}</span>}
+          <LiveBadge row={row} />
+        </div>
+      )}
       {t && t.withN !== null && (
         <div style={{ ...FM, fontSize: 11.5, marginTop: 6, color: t.tone === 'with' ? C.green : t.tone === 'against' ? C.warn : C.gold }}>
           Outside picks: {t.withN} with · {t.againstN} against
@@ -144,22 +170,25 @@ export default function CbbDashboard() {
   }, [date, tick]);
 
   const tagged = useMemo(() => rows.map((r) => ({ ...r, _tags: tagSummary(crowd.get(`${r.game_id}|side`), modelSide(r)) })), [rows, crowd]);
-  const plays = useMemo(() => tagged.filter(isBet), [tagged]);
+  const plays = useMemo(() => tagged.filter(isCard), [tagged]);
   const openRow = open ? tagged.find((r) => r.game_id === open) || null : null;
   const closeDetail = useCallback(() => setOpen(null), []);
   const top = useMemo(() => [...plays].sort(SORTS.rank.fn), [plays]);
   const shown = useMemo(() => {
     const q = norm(teamQuery).trim();
-    const base = (tierFilter === 'all' ? tagged : tagged.filter((r) => (r.bet_tier || 'No tier') === tierFilter))
+    const base = (tierFilter === 'all' ? tagged
+      : CARD_TIERS.includes(tierFilter) ? tagged.filter((r) => r.card_tier === tierFilter)
+        : tagged.filter((r) => (r.bet_tier || 'No tier') === tierFilter))
       .filter((r) => !q || norm(r.home).includes(q) || norm(r.road).includes(q));
     return [...base].sort(SORTS[sort].fn);
   }, [tagged, sort, tierFilter, teamQuery]);
 
-  const tierCount = (t) => rows.filter((r) => r.bet_tier === t).length;
-  const staked = plays.reduce((a, r) => a + Number(r.stake || 0), 0);
+  const cardCount = (t) => rows.filter((r) => r.card_tier === t).length;
+  const staked = plays.reduce((a, r) => a + Number(r.card_stake || 0), 0);
   const graded = plays.filter((r) => r.result === 'W' || r.result === 'L');
   const pw = graded.filter((r) => r.result === 'W').length;
-  const pu = plays.reduce((a, r) => a + Number(r.stake_result || 0), 0);
+  const pu = plays.reduce((a, r) => a + Number(r.card_result || 0), 0);
+  const gone = plays.filter((r) => r.live_status === 'Gone').length;
 
   return (
     <main style={{ maxWidth: 1180, margin: '0 auto', padding: '20px 16px 72px', color: C.text }}>
@@ -187,8 +216,8 @@ export default function CbbDashboard() {
         <button style={btn} onClick={() => setDate(todayET())}>Today</button>
         <RefreshButton onDone={onRefreshed} />
         <span style={{ ...FM, fontSize: 12, color: C.sub, marginLeft: 6 }}>
-          {rows.length} games · {BET_TIERS.map((t) => `${tierCount(t)} ${t}`).join(' · ')} · {f1(staked, 0)}u on the card
-          {tierCount('Big edge') ? ` · ${tierCount('Big edge')} big edge (paper)` : ''}
+          {rows.length} games · {cardCount('Top 3')} Top 3 · {cardCount('Qualifier')} qualifiers · {f1(staked, 0)}u on the card
+          {gone ? ` · ${gone} gone at the current line` : ''}
           {graded.length ? ` · card ${pw}-${graded.length - pw} (${units(pu)})` : ''}
         </span>
       </div>
@@ -201,7 +230,7 @@ export default function CbbDashboard() {
 
       {!loading && top.length > 0 && (
         <>
-          <h2 style={{ ...FH, fontSize: 15, margin: '0 0 10px' }}>Today&rsquo;s card <span style={{ ...FM, fontSize: 12, color: C.sub, fontWeight: 400 }}>3U first, then 2U, then 1U; within a tier by agreement</span></h2>
+          <h2 style={{ ...FH, fontSize: 15, margin: '0 0 10px' }}>Today&rsquo;s card <span style={{ ...FM, fontSize: 12, color: C.sub, fontWeight: 400 }}>ranked by how far the line moved against the pick before the lock; Top 3 at 2u, the rest at 1u</span></h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(215px, 1fr))', gap: 10, marginBottom: 22 }}>
             {top.map((r, i) => <TopSpot key={r.game_id} row={r} n={i + 1} onOpen={() => setOpen(r.game_id)} />)}
           </div>
@@ -212,10 +241,10 @@ export default function CbbDashboard() {
         <>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
             <h2 style={{ ...FH, fontSize: 15, margin: 0, marginRight: 6 }}>All games</h2>
-            {['all', ...BET_TIERS, 'Big edge', 'No tier'].map((t) => (
+            {['all', ...CARD_TIERS, ...BET_TIERS, 'Big edge', 'No tier'].map((t) => (
               <button key={t} onClick={() => setTierFilter(t)}
-                style={{ ...btn, padding: '4px 10px', fontSize: 12, borderColor: tierFilter === t ? (TIER_COLOR[t] || C.green) : C.border }}>
-                {t === 'all' ? 'All' : t}
+                style={{ ...btn, padding: '4px 10px', fontSize: 12, borderColor: tierFilter === t ? (TIER_COLOR[t] || C.green) : C.border, color: CARD_TIERS.includes(t) || t === 'all' ? C.text : C.sub }}>
+                {t === 'all' ? 'All' : CARD_TIERS.includes(t) || t === 'No tier' ? t : `${t} (paper)`}
               </button>
             ))}
             <span style={{ flex: 1 }} />
@@ -232,7 +261,7 @@ export default function CbbDashboard() {
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
-                  {['#', 'Tip (ET)', 'Matchup', 'Tier', 'Pick', 'Tags', 'Line', 'Open', 'Model', 'Edge', 'Agree', 'SD', 'Flags', 'Final'].map((h) => (
+                  {['#', 'Tip (ET)', 'Matchup', 'Card', 'Pick', 'Tags', 'Line', 'Open', 'DK now', 'Model', 'Edge', 'Agree', 'SD', 'Old tier', 'Flags', 'Final'].map((h) => (
                     <th key={h} style={head}>{h}</th>
                   ))}
                 </tr>
@@ -240,18 +269,23 @@ export default function CbbDashboard() {
               <tbody>
                 {shown.map((r) => (
                     <tr key={r.game_id} onClick={() => setOpen(r.game_id)} style={{ cursor: 'pointer' }} title="Open the full breakdown">
-                      <td style={{ ...cell, ...FM, color: C.sub }}>{r.bet_rank ?? '—'}</td>
+                      <td style={{ ...cell, ...FM, color: C.sub }}>{isCard(r) ? r.card_rank : '—'}</td>
                       <td style={{ ...cell, ...FM, color: C.sub }}>{fmtTip(r.tip_time)}</td>
                       <td style={cell}>{r.road} @ {r.home}{r.neutral ? ' (N)' : ''}</td>
-                      <td style={cell}><TierBadge row={r} /></td>
+                      <td style={cell}><CardBadge row={r} /></td>
                       <td style={{ ...cell, fontWeight: 600 }}>{r.pick_team ? `${r.pick_team} ${spreadFor(r.pick_side, r.line)}` : '—'}</td>
                       <td style={cell}><TagsCell summary={r._tags} labelFor={(s) => (s === 'home' ? r.home : r.road)} /></td>
                       <td style={{ ...cell, ...FM }}>{r.home} {spreadFor('home', r.line)}</td>
                       <td style={{ ...cell, ...FM, color: C.sub }}>{spreadFor('home', r.open_line)}</td>
+                      <td style={{ ...cell, ...FM }}>
+                        {r.live_line === null ? <span style={{ color: C.sub }}>—</span> : spreadFor('home', r.live_line)}
+                        {r.live_status ? <> <LiveBadge row={r} /></> : null}
+                      </td>
                       <td style={{ ...cell, ...FM }}>{spreadFor('home', r.consensus)}</td>
                       <td style={{ ...cell, ...FM }}>{r.edge === null ? '—' : f1(Math.abs(r.edge))}</td>
                       <td style={{ ...cell, ...FM }}>{r.vote_share === null ? '—' : `${f1(100 * r.vote_share, 0)}%`}</td>
                       <td style={{ ...cell, ...FM }}>{f1(r.std_dev)}</td>
+                      <td style={cell}><TierBadge row={r} /></td>
                       <td style={cell}><Flags flags={[...r.bet_tags, ...r.flags]} /></td>
                       <td style={{ ...cell, ...FM }}>
                         {r.home_score === null ? '' : `${r.road_score}-${r.home_score} `}<ResultTag row={r} />
@@ -260,7 +294,7 @@ export default function CbbDashboard() {
 
                 ))}
                 {shown.length === 0 && (
-                  <tr><td colSpan={14} style={{ ...cell, color: C.sub }}>{teamQuery.trim() ? `No games match “${teamQuery.trim()}”.` : 'No games in this filter.'}</td></tr>
+                  <tr><td colSpan={16} style={{ ...cell, color: C.sub }}>{teamQuery.trim() ? `No games match “${teamQuery.trim()}”.` : 'No games in this filter.'}</td></tr>
                 )}
               </tbody>
             </table>
@@ -271,10 +305,11 @@ export default function CbbDashboard() {
       <details style={{ marginTop: 22, fontSize: 13, color: C.sub, lineHeight: 1.6 }}>
         <summary style={{ cursor: 'pointer', color: C.text }}>How to read this board</summary>
         <p><b style={{ color: C.text }}>Model</b> is the weighted average of the PredictionTracker systems that have beaten the median system on error this season. <b style={{ color: C.text }}>Edge</b> is the gap between that number and the line. <b style={{ color: C.text }}>Agree</b> is the share of system weight on the pick side. <b style={{ color: C.text }}>SD</b> is how spread out the systems are.</p>
-        <p>Every tier needs an edge of 1.0 to just under 3.0 points, 3+ weighted systems and 70%+ coverage. <b style={{ color: TIER_COLOR['3U'] }}>3 Unit Tier (3U)</b>: every weighted system on the pick side. <b style={{ color: TIER_COLOR['2U'] }}>2 Unit Tier (2U)</b>: 80&ndash;99% agreement. <b style={{ color: TIER_COLOR['1U'] }}>1 Unit Tier (1U)</b>: 60&ndash;79% agreement. A win pays the stake, a loss costs 1.1&times; the stake. <b style={{ color: TIER_COLOR['Big edge'] }}>Big edge</b>: 80%+ agreement but an edge of 3+ points; tracked with 1u paper units only, because edges that large have lost this season. Rank orders the card by tier, then agreement, then the edge closest to 2.</p>
-        <p><b style={{ color: C.text }}>Spread 10+</b>, <b style={{ color: C.text }}>Close spread</b> (under 5) and <b style={{ color: C.text }}>Underdog</b> are labels to watch, not filters. The old Play/Lean tiers are still recorded on the Results page for comparison.</p>
+        <p><b style={{ color: C.text }}>The card</b> (from Dec 18): every game with an edge of 1.5 to just under 3.0 points, 60%+ agreement, 3+ weighted systems and 70%+ coverage. These are ranked by <b style={{ color: C.text }}>line move</b>: how far the line moved against the pick between the opener and the noon lock (more negative ranks higher; ties go to the bigger edge). <b style={{ color: TIER_COLOR['Top 3'] }}>Top 3</b> are staked at 2u, every other <b style={{ color: TIER_COLOR.Qualifier }}>qualifier</b> at 1u. A win pays the stake, a loss costs 1.1&times; the stake. The rule is on trial for about 150 Top 3 bets.</p>
+        <p><b style={{ color: C.text }}>DK now</b> is the DraftKings spread from ESPN, refreshed hourly until tip. The card itself stays frozen at the noon line. <b style={{ color: LIVE_COLOR['Still live'] }}>Still live</b> means the pick still has an edge of 1.5+ at the current DraftKings number; <b style={{ color: LIVE_COLOR.Gone }}>Gone</b> means the market has moved back and the edge is no longer there, so only bet it if you already have the earlier number.</p>
+        <p><b style={{ color: C.text }}>Old tier</b> shows the previous 3U/2U/1U/Big edge rules. They are paper only now and kept on the Results page for comparison. <b style={{ color: C.text }}>Spread 10+</b>, <b style={{ color: C.text }}>Close spread</b> (under 5) and <b style={{ color: C.text }}>Underdog</b> are labels to watch, not filters.</p>
         <p><b style={{ color: C.text }}>Tags</b> counts outside sites with a pick on this game (spread or moneyline): sites on the model&rsquo;s side / sites against it. <span style={{ color: C.green }}>Green</span> = more with the model, <span style={{ color: C.warn }}>red</span> = more against, <span style={{ color: C.gold }}>gold</span> = split. Each site counts once, toward the side most of its experts picked. See <a href="/cbb/research">Research</a> for the breakdown.</p>
-        <p>Lines and predictions freeze at noon ET on game day. Results are graded the next morning against the frozen line. Tap any game for the full breakdown: the read, the opening-line gap, every system with its season accuracy, both teams&rsquo; form and rest, and how similar spots have done.</p>
+        <p>PredictionTracker lines and predictions freeze at noon ET on game day. Results are graded the next morning against the frozen line. Tap any game for the full breakdown: the read, the opening-line gap, every system with its season accuracy, both teams&rsquo; form and rest, and how similar spots have done.</p>
       </details>
 
       {openRow && <GameDetail row={openRow} onClose={closeDetail} />}

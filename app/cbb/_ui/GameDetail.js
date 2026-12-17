@@ -10,8 +10,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import ScoutGameSection from '../../_scout/ScoutGameSection';
 import {
-  BET_LABEL, C, FH, FM, EDGE_B, EDGE_LABEL, OPEN_B, OPEN_LABEL, TIER_COLOR, VOTE_B, VOTE_LABEL, f1, fmtDay, fmtET,
-  isBet, loadGameContext, spreadFor, teamForm, units,
+  BET_LABEL, C, CARD_LABEL, FH, FM, EDGE_B, EDGE_LABEL, LIVE_COLOR, OPEN_B, OPEN_LABEL, TIER_COLOR, VOTE_B, VOTE_LABEL, f1, fmtDay, fmtET,
+  isBet, isCard, loadGameContext, spreadFor, teamForm, units,
 } from '../../../lib/cbb';
 
 const box = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, padding: '12px 14px' };
@@ -26,6 +26,7 @@ const pct = (w, l) => (w + l ? (100 * w) / (w + l) : null);
 const RULE = { edge: 1.5, vote: 0.7, voters: 3, coverage: 0.7, leanEdge: 1, leanVote: 0.6, big: 5, move: 1.5 };
 // Bet tiers mirror cbb_config (tier_edge_min 1.0, tier_edge_max 3.0, vs_3u 0.999, vs_2u 0.80, vs_1u 0.60, big_edge_vs 0.80).
 const BET = { edgeMin: 1, edgeMax: 3, vs2: 0.8, vs1: 0.6 };
+const CARD = { edgeMin: 1.5, edgeMax: 3, vs: 0.6 };
 
 function Stat({ k, v, note, color }) {
   return (
@@ -137,10 +138,20 @@ function buildRead(row, systems, ctx, homeForm, roadForm) {
   if (vote < BET.vs1) misses.push(`agreement ${f1(100 * vote, 0)}% (needs 60%)`);
   if ((row.voters ?? 0) < RULE.voters) misses.push(`${row.voters} weighted systems (needs ${RULE.voters})`);
   if ((row.coverage ?? 0) < RULE.coverage) misses.push(`coverage ${f1(100 * (row.coverage ?? 0), 0)}% (needs 70%)`);
-  if (isBet(row)) pros.push(`${BET_LABEL[row.bet_tier]}: edge ${f1(ae)} with ${f1(100 * vote, 0)}% of system weight on this side and ${row.voters} weighted systems.`);
-  else if (row.bet_tier === 'Big edge') cons.push(`Big edge (paper only): edge ${f1(ae)} is ${BET.edgeMax}+ points. Edges that large have lost this season, so this is tracked, not bet.`);
-  else if (ae >= BET.edgeMax) cons.push(`No tier: edge ${f1(ae)} is ${BET.edgeMax}+ points and agreement ${f1(100 * vote, 0)}% is under the ${f1(100 * BET.vs2, 0)}% needed to track it as Big edge.`);
-  else cons.push(`No tier: short on ${misses.join(', ') || 'the tier rule'}.`);
+  // the card (Top 3 = 2u, other qualifiers = 1u)
+  if (isCard(row)) {
+    pros.push(`On the card, #${row.card_rank} today (${CARD_LABEL[row.card_tier]}): edge ${f1(ae)}, ${f1(100 * vote, 0)}% agreement, and the line moved ${f1(Math.abs(row.move_vs_pick ?? 0))} ${(row.move_vs_pick ?? 0) < 0 ? 'against' : 'with'} the pick from the open to the lock. The card ranks the biggest moves against the pick first.`);
+  } else if (ae >= CARD.edgeMin && ae < CARD.edgeMax) {
+    cons.push(`Not on the card: short on ${[vote < CARD.vs ? `agreement ${f1(100 * vote, 0)}% (needs 60%)` : null, ...misses.filter((m) => !m.startsWith('edge') && !m.startsWith('agreement'))].filter(Boolean).join(', ') || 'the card rule'}.`);
+  } else {
+    cons.push(`Not on the card: edge ${f1(ae)} is outside the 1.5 to under 3 range.`);
+  }
+  if (row.live_status === 'Gone') cons.push(`At the current DraftKings line (${spreadFor(row.pick_side, row.live_line)}) the edge is only ${f1(row.live_edge)}. The market has moved back toward the model, so the value is gone unless you already have the earlier number.`);
+  else if (row.live_status === 'Still live') pros.push(`Still live at the current DraftKings line (${spreadFor(row.pick_side, row.live_line)}): edge ${f1(row.live_edge)}.`);
+
+  // old tiers, paper only
+  if (isBet(row)) pros.push(`Old tier ${BET_LABEL[row.bet_tier]}: edge ${f1(ae)} with ${f1(100 * vote, 0)}% of system weight on this side and ${row.voters} weighted systems.`);
+  else if (row.bet_tier === 'Big edge') cons.push(`Old tier Big edge (paper): edge ${f1(ae)} is ${BET.edgeMax}+ points. Edges that large have lost this season.`);
 
   // the opening-line read
   if (row.open_line !== null && row.consensus !== null && sg) {
@@ -226,9 +237,9 @@ export default function GameDetail({ row, onClose }) {
   const roadForm = ctx ? teamForm(row.road, ctx.teamGames, row.game_date, row.game_id) : null;
   const read = useMemo(() => buildRead(row, systems, ctx, homeForm, roadForm), [row, systems, ctx, homeForm, roadForm]);
 
-  const tierColor = TIER_COLOR[row.bet_tier] || C.sub;
-  const tierName = BET_LABEL[row.bet_tier] || 'No tier';
-  const tierUnits = isBet(row) ? ` ${units(row.stake_result)}` : row.bet_tier === 'Big edge' ? ` ${units(row.flat_result)} paper` : '';
+  const tierColor = isCard(row) ? TIER_COLOR[row.card_tier] : C.sub;
+  const tierName = isCard(row) ? CARD_LABEL[row.card_tier] : 'Not on the card';
+  const tierUnits = isCard(row) ? ` ${units(row.card_result)}` : '';
   const final = row.home_score !== null && row.home_score !== undefined;
   const sg = Math.sign(row.edge ?? 0);
   const og = row.open_line !== null && sg ? sg * (row.consensus - row.open_line) : null;
@@ -250,7 +261,7 @@ export default function GameDetail({ row, onClose }) {
           <div style={{ flex: 1 }}>
             <div style={{ ...FH, fontSize: 19, fontWeight: 700 }}>{row.road} {row.neutral ? 'vs' : '@'} {row.home}</div>
             <div style={{ ...FM, fontSize: 11.5, color: C.sub, marginTop: 3 }}>
-              {fmtDay(row.game_date)}{row.bet_rank ? ` · rank #${row.bet_rank} today` : ''}{row.neutral ? ' · neutral site' : ''}
+              {fmtDay(row.game_date)}{isCard(row) ? ` · card #${row.card_rank} today` : ''}{row.neutral ? ' · neutral site' : ''}
               {final ? ` · Final ${row.road} ${row.road_score}, ${row.home} ${row.home_score}` : ''}
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
@@ -268,8 +279,8 @@ export default function GameDetail({ row, onClose }) {
         {/* verdict */}
         <div style={{ ...box, borderLeft: `4px solid ${tierColor}`, marginBottom: 12 }}>
           <div style={{ ...FM, fontSize: 10.5, color: C.sub, letterSpacing: 0.5 }}>
-            BOBBY PICK · <span style={{ color: tierColor, fontWeight: 700 }}>{tierName}{isBet(row) ? ` · ${f1(row.stake, 0)}u` : ''}</span>
-            {row.tier ? <span> · old tier: {row.tier}</span> : null}
+            BOBBY PICK · <span style={{ color: tierColor, fontWeight: 700 }}>{tierName}</span>
+            {row.bet_tier && row.bet_tier !== 'No tier' ? <span> · old tier: {BET_LABEL[row.bet_tier]}</span> : null}
           </div>
           <div style={{ ...FH, fontSize: 22, fontWeight: 700, margin: '4px 0' }}>
             {row.pick_team ? `${row.pick_team} ${spreadFor(row.pick_side, row.line)}` : 'No side'}
@@ -283,6 +294,16 @@ export default function GameDetail({ row, onClose }) {
             Model {row.pick_team} {spreadFor(row.pick_side, row.consensus)} vs line {spreadFor(row.pick_side, row.line)}
             {row.open_line !== null ? ` (opened ${spreadFor(row.pick_side, row.open_line)})` : ''}
           </div>
+          {row.live_line !== null && (
+            <div style={{ fontSize: 12.5, color: '#C9CFC8', marginTop: 3 }}>
+              DraftKings {row.live_status === 'Started' || final ? 'at tip' : 'now'} {spreadFor(row.pick_side, row.live_line)}
+              {row.live_edge !== null ? ` · edge there ${f1(row.live_edge)}` : ''}
+              {row.clv !== null ? ` · line moved ${signed(row.clv)} toward the pick after the lock` : ''}
+              {row.live_status && row.live_status !== 'Started' ? (
+                <span style={{ ...FM, fontSize: 11, fontWeight: 700, marginLeft: 8, color: LIVE_COLOR[row.live_status] || C.sub }}>{row.live_status}</span>
+              ) : null}
+            </div>
+          )}
           <div style={{ fontSize: 11, color: C.sub, marginTop: 6 }}>
             Computed {fmtET(row.computed_at)} ET. Lines and predictions freeze at noon ET on game day; results grade against the frozen line.
           </div>
